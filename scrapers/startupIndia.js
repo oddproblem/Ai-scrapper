@@ -4,6 +4,9 @@ import { fetchPage, dedupeByUrl, detectType, sleep } from './utils.js';
 
 const BASE = 'https://www.startupindia.gov.in';
 
+// Site navigation / utility links that the generic link selectors pick up but aren't opportunities
+const NON_OPPORTUNITY = /privacy|terms of use|terms and conditions|disclaimer|newsletter|blogs?\b|sitemap|faq|feedback|help ?desk|grievance|certificate|self certification|verify|edit your|login|register|logout|contact|about us|careers|media|gallery|press|guide ?book|market research|online learning|government bodies/i;
+
 /**
  * Fetches a detail page and extracts the main body description.
  * Used to enrich bridge/scheme items with real content.
@@ -217,6 +220,7 @@ async function scrapeSchemes() {
           const title = $a.text().trim();
           if (!title || title.length < 8 || title.length > 200) return;
           if (/menu|nav|login|home|back|contact/i.test(title)) return;
+          if (NON_OPPORTUNITY.test(title)) return;
 
           const href = $a.attr('href') || '';
           const fullUrl = href.startsWith('http') ? href : `${BASE}${href}`;
@@ -246,6 +250,9 @@ async function scrapeSchemes() {
         const title = $a.text().trim();
         if (!title || title.length < 10 || title.length > 200) return;
         if (/menu|nav|home|back|login|contact|read more|know more|click here/i.test(title)) return;
+        if (NON_OPPORTUNITY.test(title)) return;
+        // Skip links into the site's footer/header chrome
+        if ($a.closest('footer, header, nav, [class*="footer"], [class*="header"], [class*="menu"]').length) return;
 
         const href = $a.attr('href') || '';
         const fullUrl = href.startsWith('http') ? href : `${BASE}${href}`;

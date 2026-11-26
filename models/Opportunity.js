@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
 
+export const OPPORTUNITY_TYPES = [
+  'hackathon', 'accelerator', 'grant', 'challenge', 'incubator', 'program', 'conference', 'other',
+];
+export const OPPORTUNITY_MODES = ['remote', 'on-site', 'hybrid', ''];
+
 const opportunitySchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true },
@@ -12,12 +17,12 @@ const opportunitySchema = new mongoose.Schema(
     sourceUrl: { type: String, required: true, unique: true },
     type: {
       type: String,
-      enum: ['hackathon', 'accelerator', 'grant', 'challenge', 'incubator', 'program', 'other'],
+      enum: OPPORTUNITY_TYPES,
       default: 'other',
     },
     deadline: { type: Date, default: null },
     location: { type: String, default: '' },
-    mode: { type: String, enum: ['remote', 'on-site', 'hybrid', ''], default: '' },
+    mode: { type: String, enum: OPPORTUNITY_MODES, default: '' },
     tags: [{ type: String }],
     sector: [{ type: String }],
     stage: [{ type: String }],

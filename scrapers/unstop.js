@@ -61,11 +61,14 @@ export async function scrape() {
               ? item.prizes.map(p => p.name || p.cash || '').filter(Boolean).join(', ')
               : '';
 
+            // Without a public_url every item would share the same homepage URL and collide on insert
+            if (!item.public_url) continue;
+
             results.push({
               title: (item.title || '').trim(),
               description: rawDesc,
               source: 'unstop',
-              sourceUrl: `https://unstop.com/${item.public_url || ''}`,
+              sourceUrl: `https://unstop.com/${String(item.public_url).replace(/^\/+/, '')}`,
               type: cat.type,
               deadline: deadline ? new Date(deadline) : null,
               location: item.city || item.region || '',

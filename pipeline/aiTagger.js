@@ -1,7 +1,18 @@
 import { GoogleGenAI } from '@google/genai';
 import { logger } from '../utils/logger.js';
+import { OPPORTUNITY_TYPES, OPPORTUNITY_MODES } from '../models/Opportunity.js';
+
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
 let ai = null;
+
+/** Thrown when Gemini reports quota exhaustion so the batch loop can stop calling it. */
+class QuotaError extends Error {}
+
+function isQuotaError(err) {
+  const msg = String(err?.message || '');
+  return err?.status === 429 || /"code":\s*429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(msg);
+}
 
 function getClient() {
   if (!ai && process.env.GEMINI_API_KEY) {
@@ -23,10 +34,17 @@ export async function tagOpportunities(items) {
   }
 
   const tagged = [];
+  let quotaExhausted = false;
 
   // Process in batches of 3
   for (let i = 0; i < items.length; i += 3) {
     const batch = items.slice(i, i + 3);
+
+    if (quotaExhausted) {
+      tagged.push(...batch.map(keywordTag));
+      continue;
+    }
+
     const results = await Promise.allSettled(
       batch.map((item) => tagSingle(client, item))
     );
@@ -35,8 +53,14 @@ export async function tagOpportunities(items) {
       if (results[j].status === 'fulfilled') {
         tagged.push(results[j].value);
       } else {
+        if (results[j].reason instanceof QuotaError) quotaExhausted = true;
         tagged.push(keywordTag(batch[j]));
       }
+    }
+
+    if (quotaExhausted) {
+      logger.warn('[AI Tagger] Gemini quota exhausted — using keyword fallback for remaining items');
+      continue;
     }
 
     // Rate limit
@@ -66,26 +90,34 @@ Pick 1-2 stages from: Idea, Prototype, Pre-Seed, Seed, Series A, Growth, All Sta
 Pick 2-4 tags like: Remote, On-site, Equity-free, Government, Prize Money, Mentorship, Women-focused, Student-friendly, Open Source`;
 
     const response = await client.models.generateContent({
-      model: 'gemini-2.0-flash',
+      model: GEMINI_MODEL,
       contents: prompt,
     });
 
-    let text = response.text.trim();
+    let text = (response.text || '').trim();
     // Strip markdown fences
     text = text.replace(/```(?:json)?\n?/g, '').replace(/```\n?/g, '').trim();
 
     const parsed = JSON.parse(text);
 
+    // Only accept values the Opportunity schema allows; otherwise the insert fails validation
+    const type = OPPORTUNITY_TYPES.includes(parsed.type) ? parsed.type : item.type;
+    const mode = OPPORTUNITY_MODES.includes(parsed.mode) && parsed.mode ? parsed.mode : item.mode || '';
+    const strArray = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : null);
+
     return {
       ...item,
-      type: parsed.type || item.type,
-      sector: Array.isArray(parsed.sector) ? parsed.sector.slice(0, 3) : item.sector || [],
-      stage: Array.isArray(parsed.stage) ? parsed.stage.slice(0, 2) : item.stage || [],
-      tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 4) : item.tags || [],
-      fundingAmount: parsed.fundingRange || item.fundingAmount || '',
-      mode: parsed.mode || item.mode || '',
+      type,
+      sector: strArray(parsed.sector)?.slice(0, 3) || item.sector || [],
+      stage: strArray(parsed.stage)?.slice(0, 2) || item.stage || [],
+      tags: strArray(parsed.tags)?.slice(0, 4) || item.tags || [],
+      fundingAmount: typeof parsed.fundingRange === 'string' && parsed.fundingRange
+        ? parsed.fundingRange
+        : item.fundingAmount || '',
+      mode,
     };
   } catch (err) {
+    if (isQuotaError(err)) throw new QuotaError(err.message);
     logger.debug(`[AI Tagger] Gemini error for "${item.title}": ${err.message}`);
     return keywordTag(item);
   }

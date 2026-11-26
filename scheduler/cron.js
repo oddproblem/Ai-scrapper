@@ -10,6 +10,12 @@ import { sendAlertDigest } from '../alerts/alertEngine.js';
 import { logger } from '../utils/logger.js';
 
 let isRunning = false;
+let lastRun = null; // { finishedAt, stats, error }
+
+/** Current pipeline state, used by the UI to know when a manual scrape has finished. */
+export function getStatus() {
+  return { running: isRunning, lastRun };
+}
 
 /**
  * Full scrape → normalize → dedup → tag → save → alert pipeline.
@@ -72,17 +78,18 @@ export async function runNow() {
 
     // 5. Save to DB
     const saved = await Opportunity.insertMany(tagged, { ordered: false }).catch((err) => {
-      if (err.code === 11000 && err.insertedDocs) return err.insertedDocs;
+      // Duplicate keys etc. — Mongoose still reports the docs that did get inserted
       logger.warn(`[Cron] Bulk insert partial failure: ${err.message}`);
-      return [];
+      return Array.isArray(err.insertedDocs) ? err.insertedDocs : [];
     });
 
     stats.saved = Array.isArray(saved) ? saved.length : 0;
     logger.info(`[Cron] Saved ${stats.saved} new opportunities to DB`);
 
-    // 6. Send email alerts for new items
+    // 6. Send email alerts for the items that were actually inserted
     if (stats.saved > 0) {
-      await sendAlertDigest(tagged.slice(0, stats.saved)).catch((err) => {
+      const savedItems = saved.map((d) => (typeof d.toObject === 'function' ? d.toObject() : d));
+      await sendAlertDigest(savedItems).catch((err) => {
         logger.error(`[Cron] Alert email failed: ${err.message}`);
       });
     }
@@ -94,8 +101,12 @@ export async function runNow() {
     return stats;
   } catch (err) {
     logger.error(`[Cron] Pipeline error: ${err.message}`);
+    lastRun = { finishedAt: new Date().toISOString(), stats, error: err.message };
     throw err;
   } finally {
+    if (!lastRun || lastRun.stats !== stats) {
+      lastRun = { finishedAt: new Date().toISOString(), stats, error: null };
+    }
     isRunning = false;
   }
 }

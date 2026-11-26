@@ -17,7 +17,7 @@ export async function scrape() {
 
     logger.info('[Devfolio] Launching browser...');
     browser = await puppeteer.launch({
-      headless: 'new',
+      headless: true,
       executablePath: chromePath,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     });

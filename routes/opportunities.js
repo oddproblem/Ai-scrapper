@@ -1,23 +1,46 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import Opportunity from '../models/Opportunity.js';
-import { runNow } from '../scheduler/cron.js';
+import { runNow, getStatus } from '../scheduler/cron.js';
 import { ensureAuth } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
 import { scrapeUrl } from '../scrapers/customUrl.js';
 import { normalize } from '../pipeline/normalizer.js';
+import { deduplicate } from '../pipeline/deduplicator.js';
+import { tagOpportunities } from '../pipeline/aiTagger.js';
 
 const router = Router();
+
+const SORTABLE_FIELDS = ['createdAt', 'deadline', 'title', 'scrapedAt', 'updatedAt'];
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Split a comma-separated query value into a clean string array. */
+const listParam = (v) => String(v).split(',').map((s) => s.trim()).filter(Boolean);
+
+const toPositiveInt = (v, fallback, max) => {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return max ? Math.min(n, max) : n;
+};
 
 /** Build a filter object from query params */
 function buildFilter(query) {
   const filter = {};
-  if (query.source) filter.source = { $in: query.source.split(',') };
-  if (query.type) filter.type = { $in: query.type.split(',') };
-  if (query.sector) filter.sector = { $in: query.sector.split(',') };
-  if (query.stage) filter.stage = { $in: query.stage.split(',') };
-  if (query.mode) filter.mode = query.mode;
+  if (query.source) filter.source = { $in: listParam(query.source) };
+  if (query.type) filter.type = { $in: listParam(query.type) };
+  if (query.sector) filter.sector = { $in: listParam(query.sector) };
+  if (query.stage) filter.stage = { $in: listParam(query.stage) };
+  if (query.mode) filter.mode = String(query.mode);
   if (query.active !== undefined) filter.isActive = query.active === 'true';
-  if (query.search) filter.$text = { $search: query.search };
+  if (query.ids) {
+    filter._id = { $in: listParam(query.ids).filter((id) => mongoose.isValidObjectId(id)) };
+  }
+  // Substring search (the $text index only matches whole words, so "hack" never found "hackathon")
+  if (query.search && String(query.search).trim()) {
+    const rx = new RegExp(escapeRegex(String(query.search).trim()), 'i');
+    filter.$or = [{ title: rx }, { description: rx }, { organizer: rx }, { tags: rx }, { sector: rx }];
+  }
 
   // Deadline filter
   if (query.deadline) {
@@ -39,23 +62,26 @@ function buildFilter(query) {
  */
 router.get('/', ensureAuth, async (req, res) => {
   try {
-    const { page = 1, limit = 20, sortBy = 'createdAt', order = 'desc' } = req.query;
+    const page = toPositiveInt(req.query.page, 1);
+    const limit = toPositiveInt(req.query.limit, 20, 100);
+    const sortBy = SORTABLE_FIELDS.includes(req.query.sortBy) ? req.query.sortBy : 'createdAt';
+    const order = req.query.order === 'asc' ? 1 : -1;
     const filter = buildFilter(req.query);
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const sort = { [sortBy]: order === 'asc' ? 1 : -1 };
+    const skip = (page - 1) * limit;
+    const sort = { [sortBy]: order, _id: order };
 
     const [opportunities, total] = await Promise.all([
-      Opportunity.find(filter).sort(sort).skip(skip).limit(parseInt(limit)).lean(),
+      Opportunity.find(filter).sort(sort).skip(skip).limit(limit).lean(),
       Opportunity.countDocuments(filter),
     ]);
 
     res.json({
       opportunities,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
-        pages: Math.ceil(total / parseInt(limit)),
+        pages: Math.max(1, Math.ceil(total / limit)),
       },
     });
   } catch (err) {
@@ -140,10 +166,18 @@ router.get('/export/csv', ensureAuth, async (req, res) => {
 });
 
 /**
+ * GET /api/opportunities/scrape/status — Is a scrape pipeline currently running?
+ */
+router.get('/scrape/status', ensureAuth, (req, res) => {
+  res.json(getStatus());
+});
+
+/**
  * GET /api/opportunities/:id
  */
 router.get('/:id', ensureAuth, async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Not found' });
     const opp = await Opportunity.findById(req.params.id).lean();
     if (!opp) return res.status(404).json({ error: 'Not found' });
     res.json(opp);
@@ -157,6 +191,9 @@ router.get('/:id', ensureAuth, async (req, res) => {
  */
 router.post('/scrape', ensureAuth, async (req, res) => {
   try {
+    if (getStatus().running) {
+      return res.status(409).json({ message: 'A scrape is already running', status: 'running' });
+    }
     logger.info('[API] Manual scrape triggered');
     runNow().catch((err) => logger.error(`[API] Scrape failed: ${err.message}`));
     res.json({ message: 'Scrape pipeline started', status: 'running' });
@@ -175,38 +212,44 @@ router.post('/scrape-url', ensureAuth, async (req, res) => {
       return res.status(400).json({ error: 'URL is required' });
     }
 
-    // Validate URL format
-    try { new URL(url); } catch {
+    // Validate URL format — only plain web pages
+    let parsedUrl;
+    try { parsedUrl = new URL(url.trim()); } catch {
       return res.status(400).json({ error: 'Invalid URL format' });
     }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      return res.status(400).json({ error: 'Only http and https URLs are supported' });
+    }
 
-    logger.info(`[API] Custom scrape requested: ${url}`);
-    const rawItems = await scrapeUrl(url);
+    logger.info(`[API] Custom scrape requested: ${parsedUrl.href}`);
+    const rawItems = await scrapeUrl(parsedUrl.href);
 
     if (rawItems.length === 0) {
       return res.json({ message: 'No opportunities found on this page', items: [], saved: 0 });
     }
 
-    // Normalize the scraped items
+    // Normalize → drop items already in the DB → tag (same pipeline as the scheduled scrape)
     const normalized = normalize(rawItems);
+    const unique = await deduplicate(normalized);
+    const tagged = unique.length ? await tagOpportunities(unique) : [];
 
-    // Save to DB (skip duplicates)
     let saved = 0;
-    try {
-      const result = await Opportunity.insertMany(normalized, { ordered: false });
-      saved = result.length;
-    } catch (err) {
-      if (err.code === 11000 || err.insertedDocs) {
-        saved = err.insertedDocs?.length || 0;
-      } else {
-        throw err;
+    if (tagged.length) {
+      try {
+        const result = await Opportunity.insertMany(tagged, { ordered: false });
+        saved = result.length;
+      } catch (err) {
+        if (!Array.isArray(err.insertedDocs)) throw err;
+        saved = err.insertedDocs.length;
       }
     }
 
+    const skipped = normalized.length - saved;
     logger.info(`[API] Custom scrape: ${rawItems.length} found, ${saved} saved`);
     res.json({
-      message: `Found ${rawItems.length} opportunities, saved ${saved} new items`,
-      items: normalized,
+      message: `Found ${rawItems.length} opportunities, saved ${saved} new` +
+        (skipped > 0 ? ` (${skipped} already existed or were invalid)` : ''),
+      items: tagged,
       saved,
     });
   } catch (err) {
@@ -220,6 +263,7 @@ router.post('/scrape-url', ensureAuth, async (req, res) => {
  */
 router.delete('/:id', ensureAuth, async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Not found' });
     const result = await Opportunity.findByIdAndDelete(req.params.id);
     if (!result) return res.status(404).json({ error: 'Not found' });
     res.json({ message: 'Deleted' });

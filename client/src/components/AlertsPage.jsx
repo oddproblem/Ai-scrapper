@@ -32,7 +32,7 @@ export default function AlertsPage({ showToast, userEmail }) {
       .finally(() => setLoading(false));
   }, [userEmail]);
 
-  const typeOptions = ['hackathon', 'challenge', 'program', 'accelerator', 'grant', 'incubator'];
+  const typeOptions = ['hackathon', 'challenge', 'program', 'accelerator', 'grant', 'incubator', 'conference'];
   const sourceOptions = ['devfolio', 'unstop', 'startupIndia'];
   const freqOptions = [
     { value: 'realtime', label: 'Real-time (every scrape)' },

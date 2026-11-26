@@ -17,9 +17,9 @@ export function normalize(rawItems) {
         deadline: parseDate(item.deadline),
         location: cleanText(item.location || ''),
         mode: normalizeMode(item.mode || '', item.location || '', item.description || ''),
-        tags: item.tags || [],
-        sector: item.sector || [],
-        stage: item.stage || [],
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        sector: Array.isArray(item.sector) ? item.sector : [],
+        stage: Array.isArray(item.stage) ? item.stage : [],
         fundingAmount: cleanText(item.fundingAmount || ''),
         equity: cleanText(item.equity || ''),
         isActive: true,
@@ -43,7 +43,7 @@ export function normalize(rawItems) {
 
 function cleanText(text) {
   if (!text) return '';
-  return text
+  return String(text)
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -112,10 +112,23 @@ function parseDate(dateStr) {
   if (!dateStr) return null;
   if (dateStr instanceof Date) return dateStr;
 
+  dateStr = String(dateStr).trim();
+
   try {
     const parsed = new Date(dateStr);
     if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 2020) return parsed;
   } catch {}
+
+  // "Mar 15" / "15 March" with no year → assume the next occurrence of that date
+  if (!/\d{4}/.test(dateStr)) {
+    const now = new Date();
+    const withYear = new Date(`${dateStr} ${now.getFullYear()}`);
+    if (!isNaN(withYear.getTime())) {
+      // More than ~6 months in the past means it refers to next year
+      if (now - withYear > 182 * 864e5) withYear.setFullYear(now.getFullYear() + 1);
+      return withYear;
+    }
+  }
 
   // DD-MMM-YYYY or DD/MM/YYYY patterns
   const m1 = dateStr.match(/(\d{1,2})[\/\-\s](\w{3,9})[\/\-\s](\d{2,4})/);

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import fs from 'fs';
 
 export const HEADERS = {
   'User-Agent':
@@ -38,14 +39,20 @@ export function detectType(text) {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Chrome path detection for puppeteer-core */
+/** Chrome path detection for puppeteer-core. CHROME_PATH wins; otherwise the first installed browser. */
 export function findChrome() {
   const paths = [
+    process.env.CHROME_PATH || '',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    process.env.LOCALAPPDATA ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe` : '',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
-    process.env.CHROME_PATH || '',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ].filter(Boolean);
-  return paths[0];
+  return paths.find((p) => fs.existsSync(p)) || null;
 }

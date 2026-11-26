@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api, setToken, getToken, clearToken } from './api.js';
 import Sidebar from './components/Sidebar.jsx';
 import Header from './components/Header.jsx';
@@ -13,6 +13,11 @@ import UrlScraper from './components/UrlScraper.jsx';
 export default function App() {
   const [user, setUser] = useState(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [serverDown, setServerDown] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pollRef = useRef(null);
   const [opportunities, setOpportunities] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -41,17 +46,33 @@ export default function App() {
       window.history.replaceState({}, '', window.location.pathname);
     }
 
-    // Check auth status
-    if (getToken() || !import.meta.env.VITE_API_URL) {
-      api('/auth/me')
-        .then((r) => r.json())
-        .then((data) => { if (data.user) setUser(data.user); })
-        .catch(() => { clearToken(); })
-        .finally(() => setAuthChecked(true));
-    } else {
-      setAuthChecked(true);
-    }
+    checkAuth().finally(() => setAuthChecked(true));
+    return () => clearInterval(pollRef.current);
   }, []);
+
+  // In developer mode the backend returns the dev user from /auth/me without a token
+  const checkAuth = () => {
+    setSigningIn(true);
+    setServerDown(false);
+    return api('/auth/me')
+      .then(async (r) => {
+        if (r.status === 401) { clearToken(); return; }
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        if (data.user) setUser(data.user);
+      })
+      .catch(() => setServerDown(true))
+      .finally(() => setSigningIn(false));
+  };
+
+  // Debounce search input so we don't hit the API on every keystroke
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setFilters((f) => (f.search === searchInput ? f : { ...f, search: searchInput }));
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
   const fetchOpportunities = useCallback(async (p = 1) => {
     setLoading(true);
@@ -69,6 +90,7 @@ export default function App() {
 
       const res = await api(`/api/opportunities?${params}`);
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
       setOpportunities(data.opportunities || []);
       setPagination(data.pagination || { page: 1, pages: 1, total: 0 });
     } catch {
@@ -80,7 +102,7 @@ export default function App() {
   const fetchStats = useCallback(async () => {
     try {
       const res = await api('/api/opportunities/stats');
-      setStats(await res.json());
+      if (res.ok) setStats(await res.json());
     } catch {}
   }, []);
 
@@ -96,10 +118,11 @@ export default function App() {
         return;
       }
       setLoading(true);
-      api(`/api/opportunities?limit=100`)
+      // Fetch exactly the saved IDs (previously only the 100 newest items were searched)
+      api(`/api/opportunities?limit=100&ids=${encodeURIComponent(savedIds.slice(-100).join(','))}`)
         .then(r => r.json())
         .then(data => {
-          const saved = (data.opportunities || []).filter(o => savedIds.includes(o._id));
+          const saved = data.opportunities || [];
           setOpportunities(saved);
           setPagination({ page: 1, pages: 1, total: saved.length });
         })
@@ -109,19 +132,35 @@ export default function App() {
     }
     fetchOpportunities(page);
     fetchStats();
-  }, [user, page, filters, activePage, fetchOpportunities, fetchStats, savedIds]);
+  }, [user, page, filters, activePage, fetchOpportunities, fetchStats, savedIds, refreshKey]);
 
   const handleScrape = async () => {
     setScraping(true);
-    showToast('Scrape pipeline started...');
     try {
-      await api('/api/opportunities/scrape', { method: 'POST' });
-      setTimeout(() => {
-        fetchOpportunities(1);
-        fetchStats();
-        setScraping(false);
-        showToast('Scrape complete — data refreshed');
-      }, 25000);
+      const res = await api('/api/opportunities/scrape', { method: 'POST' });
+      if (!res.ok && res.status !== 409) throw new Error();
+      showToast(res.status === 409 ? 'A scrape is already running...' : 'Scrape pipeline started...');
+
+      // Poll until the pipeline reports it has finished (it can take several minutes)
+      clearInterval(pollRef.current);
+      pollRef.current = setInterval(async () => {
+        try {
+          const s = await (await api('/api/opportunities/scrape/status')).json();
+          if (s.running) return;
+          clearInterval(pollRef.current);
+          setScraping(false);
+          setPage(1);
+          setRefreshKey((k) => k + 1);
+          const st = s.lastRun?.stats;
+          showToast(
+            s.lastRun?.error
+              ? `Scrape failed: ${s.lastRun.error}`
+              : `Scrape complete — ${st?.saved ?? 0} new of ${st?.total ?? 0} scraped`
+          );
+        } catch {
+          // transient error — keep polling
+        }
+      }, 5000);
     } catch {
       setScraping(false);
       showToast('Scrape failed');
@@ -166,6 +205,7 @@ export default function App() {
 
   const clearFilters = () => {
     setFilters({ source: '', type: '', search: '', deadline: '' });
+    setSearchInput('');
     setPage(1);
   };
 
@@ -190,7 +230,7 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage onDevLogin={() => setUser({ displayName: 'Developer', email: 'dev@localhost', role: 'admin' })} />;
+    return <LoginPage serverDown={serverDown} signingIn={signingIn} onDevLogin={checkAuth} />;
   }
 
   const pageTitle = {
@@ -226,8 +266,8 @@ export default function App() {
             <Header
               title={pageTitle}
               subtitle={pageSubtitle}
-              search={filters.search}
-              onSearchChange={(v) => { setFilters((f) => ({ ...f, search: v })); setPage(1); }}
+              search={searchInput}
+              onSearchChange={setSearchInput}
               onExportCSV={handleExportCSV}
               showExport={activePage !== 'saved'}
             />
@@ -241,7 +281,7 @@ export default function App() {
             )}
             {activePage === 'browse' && (
               <UrlScraper
-                onScrapeDone={() => { fetchOpportunities(1); fetchStats(); }}
+                onScrapeDone={() => { setPage(1); setRefreshKey((k) => k + 1); }}
                 showToast={showToast}
               />
             )}

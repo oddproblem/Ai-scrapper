@@ -8,7 +8,7 @@
     "dev": "nodemon server.js",
     "start": "node server.js",
     "build": "cd client && npm install && npm run build",
-    "scrape:now": "node --input-type=module -e \"import { runNow } from './scheduler/cron.js'; runNow().then(() => process.exit(0));\"",
+    "scrape:now": "node scripts/scrapeNow.js",
     "client:dev": "cd client && npm run dev",
     "client:build": "cd client && npm run build",
     "client:install": "cd client && npm install"

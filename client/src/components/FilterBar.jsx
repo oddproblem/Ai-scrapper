@@ -1,5 +1,5 @@
 const SOURCES = ['devfolio', 'unstop', 'startupIndia', 'custom'];
-const TYPES = ['hackathon', 'accelerator', 'grant', 'challenge', 'incubator', 'program'];
+const TYPES = ['hackathon', 'accelerator', 'grant', 'challenge', 'incubator', 'program', 'conference'];
 const DEADLINES = [
   { value: 'week', label: 'This week' },
   { value: 'month', label: 'This month' },

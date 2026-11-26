@@ -1,28 +1,51 @@
 import { Router } from 'express';
 import passport from 'passport';
 import User from '../models/User.js';
-import { ensureAuth } from '../middleware/auth.js';
+import Opportunity from '../models/Opportunity.js';
+import { ensureAuth, googleAuthEnabled } from '../middleware/auth.js';
+import { sendWelcomeEmail } from '../alerts/alertEngine.js';
 
 const router = Router();
+
+const oauthConfigured = googleAuthEnabled;
 
 /**
  * GET /auth/google — Initiate Google OAuth flow
  */
+// When Google login is disabled the 'google' strategy is never registered and passport throws a 500
+function requireOAuth(req, res, next) {
+  if (!oauthConfigured()) return res.redirect(process.env.CLIENT_URL || '/');
+  next();
+}
+
 router.get(
   '/google',
+  requireOAuth,
   passport.authenticate('google', { scope: ['profile', 'email'] })
 );
 
 /**
  * GET /auth/google/callback — Google OAuth callback
- * After success, redirect to frontend with user token in URL
+ * After success, redirect to frontend with user token in URL.
+ * New users get a welcome email with current opportunities.
  */
 router.get(
   '/google/callback',
+  requireOAuth,
   passport.authenticate('google', { failureRedirect: '/auth/fail', session: false }),
-  (req, res) => {
+  async (req, res) => {
     const clientUrl = process.env.CLIENT_URL || '/';
-    // Pass the user's MongoDB _id as token — frontend stores it
+
+    // Send welcome email for first-time users (fire and forget)
+    if (req.user._isNewUser) {
+      const latest = await Opportunity.find({ isActive: true })
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .lean()
+        .catch(() => []);
+      sendWelcomeEmail(req.user, latest).catch(() => {});
+    }
+
     res.redirect(`${clientUrl}?token=${req.user._id}`);
   }
 );
@@ -38,8 +61,8 @@ router.get('/fail', (req, res) => {
  * GET /auth/me — Get current user by token
  */
 router.get('/me', async (req, res) => {
-  // Dev mode — no OAuth configured
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+  // Developer mode — Google login disabled
+  if (!googleAuthEnabled()) {
     return res.json({
       user: {
         _id: 'dev-user',

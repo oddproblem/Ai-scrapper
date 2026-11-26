@@ -180,3 +180,68 @@ export async function sendAlertDigest(newOpportunities) {
 
   logger.info(`[Alerts] Digest emails sent to ${sent}/${users.length} users`);
 }
+
+/**
+ * Sends a welcome email to a first-time user with the latest opportunities.
+ */
+export async function sendWelcomeEmail(user, latestOpps = []) {
+  const transport = getTransporter();
+  if (!transport) {
+    logger.info('[Alerts] SMTP not configured — skipping welcome email');
+    return;
+  }
+
+  const oppRows = latestOpps.map(opp => {
+    const deadline = opp.deadline
+      ? new Date(opp.deadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+      : 'Open';
+    return `
+      <tr>
+        <td style="padding: 12px 16px; border-bottom: 1px solid #f0e6d9;">
+          <a href="${opp.sourceUrl}" style="font-size: 15px; font-weight: 600; color: #3D2C1E; text-decoration: none;">
+            ${opp.title}
+          </a>
+          <div style="font-size: 12px; color: #8B6F4E; margin-top: 4px;">
+            ${opp.source} · ${opp.type} · ${deadline}
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+
+  const html = `
+    <div style="font-family: 'Inter', -apple-system, sans-serif; max-width: 600px; margin: 0 auto; background: #FEF7ED;">
+      <div style="background: linear-gradient(135deg, #C4603C, #D4854A); padding: 32px; text-align: center; border-radius: 8px 8px 0 0;">
+        <h1 style="color: white; margin: 0; font-size: 24px;">Welcome to Startup Aggregator!</h1>
+        <p style="color: #FFE4D4; margin: 8px 0 0; font-size: 14px;">
+          Hey ${user.displayName || 'there'}, here are some opportunities to get you started
+        </p>
+      </div>
+      ${latestOpps.length ? `
+        <table width="100%" cellpadding="0" cellspacing="0" style="background: white; border: 1px solid #f0e6d9;">
+          ${oppRows}
+        </table>
+      ` : `
+        <div style="background: white; padding: 24px; text-align: center; color: #8B6F4E;">
+          New opportunities are scraped every hour — you'll get notified!
+        </div>
+      `}
+      <div style="padding: 20px; text-align: center;">
+        <p style="font-size: 13px; color: #5D4E37;">
+          Alerts are enabled by default. You'll receive emails whenever new opportunities are found.
+          You can customize your preferences in the Alert Settings page.
+        </p>
+        <p style="font-size: 11px; color: #A89080; margin-top: 12px;">
+          Startup Aggregator · ${new Date().toLocaleDateString('en-IN')}
+        </p>
+      </div>
+    </div>`;
+
+  await transport.sendMail({
+    from: `"Startup Aggregator" <${process.env.SMTP_USER}>`,
+    to: user.email,
+    subject: `Welcome to Startup Aggregator, ${user.displayName || 'there'}!`,
+    html,
+  });
+
+  logger.info(`[Alerts] Welcome email sent to ${user.email}`);
+}

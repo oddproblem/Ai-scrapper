@@ -17,6 +17,7 @@ import opportunityRoutes from './routes/opportunities.js';
 import authRoutes from './routes/auth.js';
 import { initCron } from './scheduler/cron.js';
 import User from './models/User.js';
+import { googleAuthEnabled } from './middleware/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,11 @@ const __dirname = path.dirname(__filename);
 // Ensure logs directory exists
 const logsDir = path.join(__dirname, 'logs');
 if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
+
+if (!process.env.MONGODB_URI) {
+  logger.error('[Server] MONGODB_URI is not set. Copy .env.example to .env and fill it in.');
+  process.exit(1);
+}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -67,7 +73,7 @@ app.use(
 app.use(passport.initialize());
 app.use(passport.session());
 
-if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+if (googleAuthEnabled()) {
   passport.use(
     new GoogleStrategy(
       {
@@ -78,15 +84,19 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
       async (_accessToken, _refreshToken, profile, done) => {
         try {
           let user = await User.findOne({ googleId: profile.id });
+          let isNew = false;
           if (!user) {
             user = await User.create({
               googleId: profile.id,
               email: profile.emails[0].value,
               displayName: profile.displayName,
               avatar: profile.photos?.[0]?.value || '',
+              alerts: { enabled: true, keywords: '', types: [], sources: [], frequency: 'realtime' },
             });
+            isNew = true;
             logger.info(`[Auth] New user registered: ${user.email}`);
           }
+          user._isNewUser = isNew;
           done(null, user);
         } catch (err) {
           done(err, null);
@@ -96,7 +106,7 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   );
   logger.info('[Auth] Google OAuth strategy configured');
 } else {
-  logger.warn('[Auth] Google OAuth keys not set — running in dev mode (no auth enforced)');
+  logger.warn('[Auth] Google login disabled (set ENABLE_GOOGLE_AUTH=true to enable) — running in developer mode, no auth enforced');
 }
 
 passport.serializeUser((user, done) => done(null, user.id || user._id));
@@ -131,7 +141,7 @@ if (fs.existsSync(clientDist)) {
 // ── Database + Start ──
 async function start() {
   try {
-    await mongoose.connect(process.env.MONGODB_URI);
+    await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 15000 });
     logger.info(`[DB] Connected to MongoDB`);
 
     // Initialize cron scheduler
@@ -143,6 +153,14 @@ async function start() {
     });
   } catch (err) {
     logger.error(`[Server] Failed to start: ${err.message}`);
+    if (/querySrv|ENOTFOUND/i.test(err.message)) {
+      logger.error(
+        '[Server] The MongoDB host in MONGODB_URI does not resolve. The Atlas cluster may have been ' +
+        'deleted or the hostname is wrong — copy a fresh connection string from Atlas (Connect → Drivers).'
+      );
+    } else if (/whitelist|IP|ServerSelection/i.test(err.message)) {
+      logger.error('[Server] Could not reach MongoDB. Check Atlas Network Access allows your current IP.');
+    }
     process.exit(1);
   }
 }

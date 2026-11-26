@@ -1,11 +1,22 @@
 import User from '../models/User.js';
 
 /**
- * Auth middleware — checks for Bearer token or dev mode.
+ * Google login is only used when explicitly enabled AND keys are present.
+ * Otherwise the app runs in developer mode: every request is treated as the dev user.
+ */
+export function googleAuthEnabled() {
+  return (
+    process.env.ENABLE_GOOGLE_AUTH === 'true' &&
+    !!process.env.GOOGLE_CLIENT_ID &&
+    !!process.env.GOOGLE_CLIENT_SECRET
+  );
+}
+
+/**
+ * Auth middleware — checks for Bearer token, or passes through in developer mode.
  */
 export async function ensureAuth(req, res, next) {
-  // Dev mode — no OAuth configured
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+  if (!googleAuthEnabled()) {
     req.userId = 'dev-user';
     return next();
   }
@@ -26,8 +37,5 @@ export async function ensureAuth(req, res, next) {
 }
 
 export function ensureGuest(req, res, next) {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return next();
-  }
   next();
 }

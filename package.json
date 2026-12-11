@@ -1,7 +1,7 @@
 {
   "name": "startup-aggregator",
   "version": "1.0.0",
-  "description": "AI-powered startup opportunity aggregator — scrapes Devfolio, F6S, and Startup India",
+  "description": "AI-powered startup opportunity aggregator — scrapes Devfolio, Unstop and Startup India",
   "main": "server.js",
   "type": "module",
   "scripts": {
